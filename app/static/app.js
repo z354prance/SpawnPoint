@@ -1371,7 +1371,7 @@ async function tabSettings(sid, s) {
       <h4>Real player IPs</h4>
       <label class="row" style="color:var(--ink)"><input type="checkbox" id="rip" ${s.real_ip_disabled ? "" : "checked"}> Pass real player IPs to this server</label>
       <p class="sub">Status: ${s.real_ip ? "on (" + esc(s.real_ip_via) + ")" : esc(s.real_ip_via || "set up at next start")}. Needs Proxy Protocol turned on for the TCP resource in Pangolin. Takes effect after a restart.</p>
-      <label for="fr">Pre-generate out to (blocks)</label><input id="fr" type="number" value="${s.pregen.full_radius}">
+      <label for="fr">Pre-generate out to (blocks, 0 turns it off)</label><input id="fr" type="number" min="0" value="${s.pregen.full_radius}">
       <label class="row" style="color:var(--ink);margin-top:10px"><input type="checkbox" id="pwp" ${s.pregen_pause_when_online ? "checked" : ""}> Pause pre-generation whenever someone is online</label>
       <p class="sub">Off by default: pre-generation keeps going while people play and pauses by itself when the slowest ticks go over ${INFO?.mspt_pause ?? 40} ms. Turn this on to only generate while the server is empty.</p>
       <div class="row" style="justify-content:space-between;margin-top:16px">

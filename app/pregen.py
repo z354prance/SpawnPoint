@@ -26,6 +26,9 @@ from . import config, dockerctl, hostinfo, mapper, rcon, servers, state, topolog
 log = logging.getLogger("spawnpoint.pregen")
 POLL_S = 10
 HOLD_S = 60                      # stay paused / running at least this long
+QUIET_S = 600                    # no progress this long while not paused: ask Chunky if a task is running
+DONE_PCT = 99.5                  # a run that got this far and has no task left is finished
+_bg: set[str] = set()            # servers with a background run going
 
 
 def _pg(sid: str, **fields) -> dict:
@@ -83,6 +86,27 @@ async def _players(s: dict) -> int:
         return 0
 
 
+async def _task_running(s: dict) -> bool | None:
+    """Is a Chunky task actually running? A running task always reports a percentage in
+    'chunky progress'; anything else means nothing is running. None = couldn't tell."""
+    try:
+        out = (await _chunky(s, "progress"))[0]
+    except rcon.RconError:
+        return None
+    if "%" in out:
+        return True
+    return False if out.strip() else None
+
+
+async def _cancel(s: dict) -> None:
+    try:
+        out = (await _chunky(s, "cancel minecraft:overworld"))[0]
+        if "confirm" in out.lower():
+            await _chunky(s, "confirm")
+    except rcon.RconError:
+        pass
+
+
 def _progress(line: str) -> float | None:
     import re
     m = re.search(r"([\d.]+)%", line)
@@ -131,13 +155,16 @@ class Throttle:
         return None
 
 
-async def _wait_task(s: dict, after: int, throttle: bool) -> bool:
+async def _wait_task(s: dict, after: int, throttle: bool, radius: int | None = None):
     """Wait for Chunky's 'Task finished', tracking progress and (optionally)
-    pausing/continuing to keep the game smooth."""
+    pausing/continuing to keep the game smooth. Returns True when finished, False if the
+    server stopped, "changed" when the radius was changed, "restart" when Chunky turned out
+    to have no task running."""
     sid = s["id"]
     h = dockerctl.hub(sid)
     seq = after
     th = Throttle(sid)
+    heard = time.monotonic()
     while True:
         for n, line in h.since(seq):
             seq = n
@@ -147,14 +174,32 @@ async def _wait_task(s: dict, after: int, throttle: bool) -> bool:
                     return True
                 if (p := _progress(line)) is not None:
                     _pg(sid, percent=p)
+                    heard = time.monotonic()
         if dockerctl.status(sid) != "running":
             return False
+        pg = (state.get(sid) or {}).get("pregen") or {}
+        if throttle and pg.get("stage") in ("done", "skipped"):
+            await _cancel(s)                                      # turned off (radius 0)
+            return True
+        if throttle and radius is not None and pg.get("full_radius") != radius:
+            return "changed"
         if throttle:
             d = await th.step(s)
             if d == "pause":
                 await _chunky(s, "pause")
             elif d == "resume":
                 await _chunky(s, "continue")
+                heard = time.monotonic()
+        if not th.paused and time.monotonic() - heard > QUIET_S:
+            # Missed the "finished" line (SpawnPoint restarted at the wrong moment, say),
+            # or the task ended some other way: don't hold borrowed cores forever.
+            running = await _task_running(s)
+            if running is False:
+                if (pg.get("percent") or 0) >= DONE_PCT:
+                    _pg(sid, percent=100.0, paused=False)
+                    return True
+                return "restart"
+            heard = time.monotonic()
         await asyncio.sleep(POLL_S)
 
 
@@ -276,10 +321,18 @@ async def _generate(s: dict, radius: int, throttle: bool, fresh_task: bool) -> b
                 await _chunky_fresh(s, radius)
             else:
                 await _chunky(s, "continue")
+                await asyncio.sleep(3)
+                if await _task_running(s) is False:
+                    # Nothing to continue: the task finished while SpawnPoint wasn't watching
+                    # (or was lost). Done if it had got to the end, otherwise start it again.
+                    if (p.get("percent") or 0) >= DONE_PCT:
+                        _pg(sid, method="chunky", percent=100.0)
+                        return True
+                    await _chunky_fresh(s, radius)
             _pg(sid, method="chunky")
             if state.get(sid)["pregen"].get("held"):
                 await _chunky(s, "pause")
-            return await _wait_task(s, seq, throttle)
+            return await _wait_task(s, seq, throttle, radius if throttle else None)
         except rcon.RconError as e:
             log.info("[%s] Chunky unavailable (%s)", sid, e)
     if await forceload_supported(s):
@@ -368,6 +421,16 @@ def unskip(sid: str) -> bool:
 
 
 async def background(sid: str, start_new: bool = False) -> None:
+    if sid in _bg:
+        return                                    # one background run per server
+    _bg.add(sid)
+    try:
+        await _background(sid, start_new)
+    finally:
+        _bg.discard(sid)
+
+
+async def _background(sid: str, start_new: bool) -> None:
     s = state.get(sid)
     if s["pregen"].get("method") == "forceload":
         _pg(sid, stage="done", spawn_only=True, paused=False, held=False)   # spawn area only, see run()
@@ -376,7 +439,12 @@ async def background(sid: str, start_new: bool = False) -> None:
     if not alloc.burst.get(sid):
         if alloc.lend_burst(sid, config.BURST_GROUPS, config.MAX_BURST_SERVERS):
             await asyncio.to_thread(dockerctl.set_cpuset, sid, alloc.cpus_for(sid))
-    done = await _generate(s, s["pregen"]["full_radius"], throttle=True, fresh_task=start_new)
+    while True:
+        done = await _generate(state.get(sid), state.get(sid)["pregen"]["full_radius"], throttle=True, fresh_task=start_new)
+        if done not in ("changed", "restart"):
+            break
+        start_new = True                              # new radius, or a task that was lost: start over
+    s = state.get(sid)
     if done is None and not await asyncio.to_thread(servers.has_mod, state.get(sid), "chunky"):
         _pg(sid, stage="skipped")
     elif done is None:

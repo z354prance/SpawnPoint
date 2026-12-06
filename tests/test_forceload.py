@@ -108,9 +108,11 @@ def test_chunky_replaces_a_task_it_did_not_start(monkeypatch, tmp_path):
             return "[Chunky] Cancelled tasks can't be continued. Type '/chunky confirm' to cancel."
         if cmd == "chunky start":
             return "[Chunky] Found a paused task. Use '/chunky continue' to continue it or '/chunky confirm' to start over."
+        if cmd == "chunky progress":
+            return "[Chunky] Task running for minecraft:overworld. Processed: 900 chunks (14.10%)"
         return "[Chunky] ok"
     monkeypatch.setattr(servers, "arcmd", arcmd)
-    async def wait(s, after, throttle): return True
+    async def wait(s, after, throttle, radius=None): return True
     monkeypatch.setattr(pregen, "_wait_task", wait)
     state.update("v", imported=True)
     pregen._pg("v", percent=12.3, method="chunky")              # the old host's task, running when imported
@@ -120,7 +122,7 @@ def test_chunky_replaces_a_task_it_did_not_start(monkeypatch, tmp_path):
     assert state.get("v")["pregen"]["chunky_task"] == 400
     sent.clear()                                                # now it's ours: carry on with it
     asyncio.run(pregen._generate(state.get("v"), 400, throttle=True, fresh_task=False))
-    assert sent == ["chunky continue"]
+    assert sent == ["chunky continue", "chunky progress"]     # and it checked a task really is running
 
 
 def test_empty_pause_off_while_generating(monkeypatch, tmp_path):

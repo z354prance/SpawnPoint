@@ -659,12 +659,28 @@ async def update_settings(sid: str, body: Settings):
     if body.real_ip is not None:
         changes["real_ip_disabled"] = not body.real_ip
         restart_needed = True
-    if body.full_radius:
-        s["pregen"]["full_radius"] = body.full_radius
-        if s["pregen"]["stage"] == "done":
-            s["pregen"]["stage"] = "background"
-        changes["pregen"] = s["pregen"]
+    from . import pregen
+    start_pregen = stop_pregen = False
+    pg = s["pregen"]
+    if body.full_radius is not None and max(0, body.full_radius) != pg.get("full_radius"):
+        # Only a real change counts: every settings save sends the radius, and treating that
+        # as "generate again" put finished servers back into a pre-gen that never ended.
+        r = max(0, body.full_radius)
+        pg["full_radius"] = r
+        if r <= (pg.get("spawn_radius") or 0):              # 0 (or within spawn): pre-gen off
+            stop_pregen = pg.get("stage") == "background"
+            pg.update(stage="done", paused=False, held=False)
+        elif pg.get("stage") in ("done", "skipped") and pg.get("method") != "forceload":
+            pg.update(stage="background", percent=0.0, chunky_task=None, paused=False)
+            start_pregen = s.get("phase") == "online"
+        changes["pregen"] = pg
     s = state.update(sid, **changes)
+    if start_pregen:                           # a bigger area: carry on now, no restart needed
+        asyncio.create_task(pregen.background(sid, start_new=True))
+    elif stop_pregen and sid not in pregen._bg:
+        # turned off with no run watching it (it'd stop itself otherwise): give the cores back
+        topology.allocator().return_burst(sid)
+        asyncio.create_task(pregen._shrink(sid))
     return {**_public(s), "restart_needed": restart_needed}
 
 
