@@ -314,6 +314,8 @@ DATA_DIR=/tmp/sp/servers BACKUP_DIR=/tmp/sp/backups ADMIN_PASSWORD=pw MC_PORT=25
 ```
 The backup tests need the `restic` binary on your PATH (or `RESTIC_BIN`); they're skipped without it.
 
+Picking up development? Start with [docs/HANDOFF.md](docs/HANDOFF.md): how it's built and shipped, the decisions behind it, and what's still open.
+
 ---
 
 ## Other setups
